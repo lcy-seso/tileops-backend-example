@@ -15,7 +15,7 @@ OpNotAvailableError: RMSNormFwdOp's in-tree kernels do not run on cpu; known tar
 $ pip install -e .
 ```
 
-安装之后,同一段代码由本后端执行。在 TileOPs 的 dev 镜像中,以 4×64 的 float16 与 bfloat16 输入、`eps` 取默认值与 `1e-6` 实测,结果与 `torch.nn.functional.rms_norm` 逐位相同。
+安装之后,同一段代码由本后端执行,结果与 `torch.nn.functional.rms_norm` 逐位相同。这个结果在 TileOPs 的 dev 镜像中实测得到:输入形状为 4×64,dtype 分别为 float16 与 bfloat16,`eps` 分别取默认值与 `1e-6`。
 
 <details open>
 <summary><b>目录</b></summary>
@@ -94,9 +94,11 @@ for op, build_kernel in BUILDERS.items():
     register_kernel_builder(op=op, target=TARGET, build_kernel=build_kernel)
 ```
 
-`pip install` 之后,注册自动生效。TileOPs 在构造第一个 op 时枚举 `tileops.backends` 这个 entry point 组。随后,它导入组中声明的模块。模块顶层的注册调用填好注册表。后端不需要额外的初始化步骤,不继承基类,也不实现接口。
+`pip install` 之后,注册自动生效。TileOPs 在构造第一个 op 时枚举 `tileops.backends` 这个 entry point 组。随后,它导入组中声明的模块。模块顶层的注册调用填好注册表。后端不需要额外的初始化步骤,也不需要继承基类或实现接口。
 
-`BUILDERS` 的键是 manifest 中 op 的键,两者必须逐字符一致;键写错时的结果见[第 8 节](#s8)。新增一个 op 需要两处改动:
+`BUILDERS` 的键是 manifest 中 op 的键,两者必须逐字符一致。[第 8 节](#s8)说明了键写错时 TileOPs 如何报错。
+
+后端新增一个 op 需要两处改动:
 
 1. 后端添加一个 `ops/<名字>.py`,其中包含 kernel 与 builder;
 2. 后端在 `BUILDERS` 中为这个 op 加一行。
@@ -105,12 +107,12 @@ for op, build_kernel in BUILDERS.items():
 
 | 文件 | 内容 |
 | --- | --- |
-| `pyproject.toml` | 声明 entry point;安装机制只有这一项 |
+| `pyproject.toml` | 声明 entry point。后端的安装机制只有这一项 |
 | `src/tileops_cpu/__init__.py` | 注册 detector,并为 `BUILDERS` 中的每个 op 注册 builder |
 | `src/tileops_cpu/target.py` | 定义 target 名与 `detect` |
 | `src/tileops_cpu/ops/__init__.py` | 定义 `BUILDERS`,即从 manifest 键到 builder 的映射 |
-| `src/tileops_cpu/ops/rms_norm.py` | RMSNorm 的 kernel 与 builder;真实后端在这里编译 kernel |
-| `src/tileops_cpu/ops/gemm.py` | GEMM 的 kernel 与 builder |
+| `src/tileops_cpu/ops/rms_norm.py` | 定义 RMSNorm 的 kernel 与 builder。真实后端在这个位置编译 kernel |
+| `src/tileops_cpu/ops/gemm.py` | 定义 GEMM 的 kernel 与 builder |
 | `tests/test_takeover.py` | 检查结果与参考 API 一致、参数与输入的传入方式、op 层的校验、输入的连续性、输出不与输入共享存储,以及 `BUILTIN` 绕过本后端 |
 | `tests/test_discovery.py` | 检查 entry point 的声明与注册 |
 | `tests/test_errors.py` | 检查各条错误路径 |
@@ -121,14 +123,14 @@ for op, build_kernel in BUILDERS.items():
 
 ## <a id="s2"></a>2. target 名与设备类型
 
-注册中出现两个名字,含义不同:
+注册代码中出现了两个名字,它们的含义不同:
 
 | 名字 | 含义 | 由谁决定 |
 | --- | --- | --- |
 | `target="torch_cpu"` | 这套 kernel 的名字 | 后端作者 |
 | `device.type == "cpu"` | 这套 kernel 认领的设备类型 | torch |
 
-两者不一一对应,原因有三:
+target 名与设备类型之间没有一一对应的关系,原因有以下三点:
 
 1. 同一种设备类型可能对应多套 kernel,分属不同厂商。
 2. 部分硬件经 `privateuseone` 接入,设备类型的字符串不含厂商信息。
@@ -138,11 +140,11 @@ for op, build_kernel in BUILDERS.items():
 
 `detect` 只判断设备的归属。它对认领的设备返回 `True`,对其他设备返回 `False`。`detect` 抛出异常时,TileOPs 把它包装成 `BackendError` 抛出,并在信息中写明是哪个 target 的 detector。
 
-一次调用能否执行由 `build_kernel` 判断,包括 dtype、形状与参数组合是否受支持,因为只有 builder 能看到这些信息。
+`build_kernel` 判断一次调用能否执行,其中包括 dtype、形状与参数组合是否受支持,因为只有 builder 能看到这些信息。
 
 ## <a id="s3"></a>3. `build_kernel` 的签名
 
-`build_kernel` 的签名就是该 op 的 manifest 签名,因此编写 builder 只需阅读 manifest,不需要阅读 TileOPs 的源码。以 `src/tileops/manifest/spec/norm.yaml` 中的 `RMSNormFwdOp` 为例:
+`build_kernel` 的签名就是该 op 的 manifest 签名,因此编写 builder 只需阅读 manifest,不需要阅读 TileOPs 的源码。下面是 `src/tileops/manifest/spec/norm.yaml` 中 `RMSNormFwdOp` 的 manifest 签名:
 
 ```yaml
 signature:
@@ -167,30 +169,30 @@ def build_rms_norm(x: TensorSpec, weight: TensorSpec | None, *,
 builder 的参数遵守四条规则:
 
 1. **每个 manifest 参数都按名字传入,包括 `kw_only` 的参数。** builder 缺少其中任何一个,构造 kernel 时就会抛出 `TypeError`。kernel 不实现的参数取非默认值时,builder 抛出异常,并在错误信息中写明参数名与收到的值。本仓库对 `group_size` 与 `zero_centered` 就是这样处理的。
-2. **参数的值是 op 实例持有的值。** 构造 op 时没有给出 `eps`,builder 收到的就是 manifest 的默认值 `None`。`None` 的含义与 ref_api `torch.nn.functional.rms_norm` 中相同,即 float32 累加的机器精度,builder 按这个含义处理。
+2. **参数的值是 op 实例持有的值。** 如果构造 op 时没有给出 `eps`,builder 收到的就是 manifest 的默认值 `None`。`None` 的含义与 ref_api `torch.nn.functional.rms_norm` 中相同,即 float32 累加的机器精度,builder 按这个含义处理。
 3. **每个输入按本次调用持有的内容描述,位置不变。** 张量对应 `TensorSpec`,张量序列对应由 `TensorSpec` 组成的 tuple,调用期标量对应它的 Python 类型,持有 `None` 的输入对应 `None`。调用没有传入 `weight` 时,builder 与 kernel 在这个位置都收到 `None`。
-4. **`TensorSpec` 只描述张量,不含数据,也不引用张量。** 它只有 `device`、`dtype` 与 `shape` 三个字段,由此排除两类错误:
-    - builder 无法按数据内容选择 kernel。记忆表的键不含数据,按数据选出的 kernel 会被之后数据不同的调用取到。
-    - builder 保存这些描述,不会延长输入张量的存活时间,因为 `TensorSpec` 不引用输入张量。
+4. **`TensorSpec` 只描述张量,不含数据,也不引用张量。** 它只有 `device`、`dtype` 与 `shape` 三个字段。这个设计避免了以下两类错误:
+    - builder 无法按数据内容选择 kernel。记忆表的键不含数据,如果 builder 按数据选择 kernel,之后数据不同的调用会取到这个不匹配的 kernel。
+    - builder 即使保存这些描述,也不会延长输入张量的存活时间,因为 `TensorSpec` 不引用输入张量。
 
 ## <a id="s4"></a>4. kernel 的契约
 
 ### <a id="s4-1"></a>4.1 调用与返回值
 
-`build_kernel` 返回的对象必须可调用。调用时,它收到三类实参:
+`build_kernel` 返回的对象必须可调用。op 层调用它时,传入以下三类实参:
 
 1. kernel 按 `signature.inputs` 的顺序、按位置收到实际的输入,即张量、张量序列、标量或 `None`。manifest 把某个输入声明为 `kw_only` 时,它同样按位置传给 kernel。
 2. `forward` 若接收没有列入 `signature.inputs` 的输出缓冲区,例如 `out`,kernel 按关键字收到这些缓冲区。
 3. `forward` 若接收执行参数,kernel 同样按关键字收到它们。执行参数不是 manifest 参数,builder 收不到它们。
 
-返回值由 `signature.outputs` 决定:单个输出返回张量,多个输出按声明顺序返回 tuple。op 层按本次调用逐个检查每个输出位置:
+kernel 的返回值由 `signature.outputs` 决定。op 只有一个输出时,kernel 返回一个张量;op 有多个输出时,kernel 按声明顺序返回 tuple。op 层按本次调用逐个检查每个输出位置上的返回值:
 
 | 输出位置 | kernel 返回 |
 | --- | --- |
 | 本次调用不产生的输出 | `None` |
 | 调用方传入了 `out` 缓冲区的输出 | 传入的缓冲区 |
 | 与本次调用写入的输入互为别名的输出 | 那个输入 |
-| 其余输出 | 新分配的张量,不与任何传入的张量或其他输出共享存储 |
+| 其余输出 | 新分配的张量,它不与任何传入的张量或其他输出共享存储 |
 
 manifest 不声明任何输出的 op 返回 `None`。
 
@@ -200,7 +202,7 @@ manifest 不声明任何输出的 op 返回 `None`。
 
 kernel 的构造函数只接收编译期参数,其余的维度在 `__call__` 中传入。需要编译的后端可以在 builder 内部按编译期参数缓存编译产物。缓存命中时,builder 复用编译产物,只构造新的 kernel 对象;缓存未命中时,builder 编译。这个缓存由后端实现,协议不提供。本仓库的 kernel 不编译,所以没有这层缓存。
 
-decode 阶段依赖这一条。`seq_len` 每步递增,batch 随正在运行的请求集合变化。这些维度进入编译期参数,每一步都要重新编译。`ops/rms_norm.py` 中的 `CpuRMSNorm` 在构造时不接收行数,原因就在这里。
+decode 阶段依赖这条规则。decode 时 `seq_len` 每步递增,batch 随正在运行的请求集合变化。如果这些维度进入编译期参数,后端每一步都要重新编译。`ops/rms_norm.py` 中的 `CpuRMSNorm` 在构造时不接收行数,原因就在这里。
 
 ### <a id="s4-3"></a>4.3 可选成员 `request_tune()` 与 `config`
 
@@ -208,8 +210,8 @@ kernel 可以定义两个可选成员,含义与仓内 `Kernel` 的同名成员�
 
 | 成员 | op 层如何使用 |
 | --- | --- |
-| `request_tune()` | op 处于调优模式时调用。调用 `op.request_tune()` 时,它作用于已构造的 kernel;之后构造的 kernel 在第一次调用之前收到请求。每次请求对每个 kernel 按它被构造时的设备各调用一次。该设备的类型是进程当前的 accelerator 类型时,调用期间它是当前设备;CPU 等其他设备不切换当前设备 |
-| `config` | 一个非空 dict。op 自己没有非空的 `config` 时,`op.kernel_config()` 返回第一个非空的 kernel `config` |
+| `request_tune()` | op 处于调优模式时,op 层调用它。调用 `op.request_tune()` 时,它作用于已构造的 kernel;之后构造的 kernel 在第一次调用之前收到请求。每次请求对每个 kernel 按它被构造时的设备各调用一次。该设备的类型是进程当前的 accelerator 类型时,调用期间它是当前设备;CPU 等其他设备不切换当前设备 |
+| `config` | 它是一个非空 dict。op 自己没有非空的 `config` 时,`op.kernel_config()` 返回第一个非空的 kernel `config` |
 
 `request_tune()` 的实现遵守四条规则:
 
@@ -222,7 +224,7 @@ kernel 可以定义两个可选成员,含义与仓内 `Kernel` 的同名成员�
 
 ### <a id="s4-4"></a>4.4 各阶段的限制
 
-decode 路径会被 CUDA graph 捕获,所以各阶段允许的操作分别规定:
+decode 路径会被 CUDA graph 捕获,所以下表分别规定了各阶段允许与禁止的操作:
 
 | 阶段 | 允许 | 禁止 |
 | --- | --- | --- |
@@ -238,7 +240,7 @@ kernel 的调用还遵守两条与流(stream)有关的规则:
 1. **kernel 在调用设备的当前流上启动。** 在 CUDA 上,当前流由 `torch.cuda.current_stream(device)` 给出。自带启动器的后端最容易违反这一条。
 2. **内部分配的存活时间覆盖异步执行。** 后端只把裸指针传给启动器时,持有这块内存的对象必须存活到该流执行完成。协议不提供 workspace,这一点由后端保证。
 
-构造 kernel 时允许编译,因此调用方在捕获之前完成预热,即以相同形状做至少一次不捕获的调用。调用 `op.request_tune()` 之后同样如此:每个形状在捕获之前再做一次不捕获的调用,推迟的调优在这次调用中完成。捕获期间,每次调用都在记忆表中命中,并直接调用已构造的 kernel。
+构造 kernel 时允许编译,因此调用方在捕获之前完成预热,即以相同形状做至少一次不捕获的调用。调用方调用 `op.request_tune()` 之后,同样需要对每个形状在捕获之前再做一次不捕获的调用,推迟的调优在这次调用中完成。捕获期间,每次调用都在记忆表中命中,并直接调用已构造的 kernel。
 
 ## <a id="s5"></a>5. op 层完成的工作
 
@@ -253,7 +255,7 @@ target 服务整个 op。op 层先运行由 manifest 签名生成的检查,再�
 
 op 层在把调用交给 kernel 之前不改变张量的形状。kernel 收到的是 manifest 声明的形状,所需的 layout 由 kernel 在自己的调用包装中转换。
 
-代码与 manifest 描述同一件事时,以 manifest 为准。输出 dtype、形状规则与参数类型由 manifest 规定,kernel 不改写它们。kernel 无法满足时抛出异常,异常信息的要求见[第 8 节](#s8)。
+代码与 manifest 描述同一件事时,TileOPs 与后端都以 manifest 为准。输出 dtype、形状规则与参数类型由 manifest 规定,kernel 不改写它们。kernel 无法满足 manifest 的规定时抛出异常。异常信息应写明的内容见[第 8 节](#s8)。
 
 ## <a id="s6"></a>6. kernel 的复用
 
@@ -266,7 +268,7 @@ TileOPs 在每个 op 实例上记住 `build_kernel` 的返回值。记忆表的�
 
 键相同的两次调用得到同一个 kernel,TileOPs 不再调用 `build_kernel`。键中包含设备,是因为为一块卡编译出的产物可能持有那块卡上的资源,所以同一个 target 的第二块卡会再调用一次 builder。参数被改为该实例没有用过的值时,TileOPs 同样会重新构造 kernel。
 
-后端需要更细的区分时,在 kernel 内部处理。后端需要减少重建时,在 `build_kernel` 内部另加一层缓存,复用 kernel 对象或编译产物(见 [4.2 节](#s4-2))。被复用的对象必须适用于本次调用的设备与参数。
+后端需要比这个键更细的区分时,由 kernel 在内部处理。后端需要减少重建时,可以在 `build_kernel` 内部另加一层缓存,复用 kernel 对象或编译产物(见 [4.2 节](#s4-2))。被复用的对象必须适用于本次调用的设备与参数。
 
 `tests/test_memoization.py` 检查了这条规则,其中包括键的实际结构:
 
@@ -288,13 +290,13 @@ op 实例按以下顺序确定 target:
 1. 实例优先使用构造参数 `target=`(仅限关键字)指定的 target。TileOPs 按指定的名字使用这个 target,不检查它是否认领调用设备。
 2. 构造参数没有指定 target 时,实例使用 `set_default_target` 设置的进程默认值。
 3. 前两项都没有指定 target 时,TileOPs 调用各 target 的 `detect` 判断调用设备的归属:
-    - 没有 target 认领时,使用仓内实现;
-    - 恰有一个 target 认领时,由它服务;
-    - 多个 target 认领时,抛出 `AmbiguousTargetError`,调用方用 `target=` 指定其中一个。
+    - 没有 target 认领时,op 使用仓内实现;
+    - 恰有一个 target 认领时,这个 target 服务该 op;
+    - 多个 target 认领时,TileOPs 抛出 `AmbiguousTargetError`,调用方需要用 `target=` 指定其中一个。
 
 实例在第一次需要执行实现的调用中绑定 target。这次调用失败时,绑定被撤销;调用成功后,target 不再改变。因此进程默认值只影响尚未绑定 target 的实例。
 
-以下函数用于查看和调整 target 的选择。后端作者不需要调用它们,它们用于调试:
+以下函数用于在调试时查看和调整 target 的选择,后端作者不需要调用它们:
 
 ```python
 from tileops.backend import (
@@ -309,7 +311,7 @@ set_default_target(BUILTIN)          # 对尚未绑定 target 的实例关闭替
 set_default_target(None)             # 清除进程默认值,恢复设备探测
 ```
 
-`op.serving_target` 返回实例绑定的 target:尚未绑定时为 `None`,由外部 builder 执行时为 target 名,执行 op 自己的实现时为 `BUILTIN`。没有注册 builder 的组合 op 返回 `BUILTIN`,它的子 op 各自绑定 target,需要分别查询。`op._entries_built(<interface>)` 返回实例已构造的 kernel。
+`op.serving_target` 返回实例绑定的 target:尚未绑定时为 `None`,由外部 builder 执行时为 target 名,执行 op 自己的实现时为 `BUILTIN`。没有注册 builder 的组合 op 返回 `BUILTIN`,它的子 op 各自绑定 target,因此调用方需要分别查询各个子 op 的 `serving_target`。`op._entries_built(<interface>)` 返回实例已构造的 kernel。
 
 ### <a id="s7-2"></a>7.2 选中 target 后 op 的三种状态
 
@@ -318,9 +320,8 @@ set_default_target(None)             # 清除进程默认值,恢复设备探测
 | 状态 | 结果 |
 | --- | --- |
 | 这个 target 为该 op 注册了 builder,包括组合 op | 整个 op 在这个 target 上执行 |
-| 没有注册,且该 op 自己构造 kernel | 抛出 `OpNotServedError`,指出这个 target 没有为该 op 注册 builder |
-| 没有注册,且该 op 是组合 op | 运行它的组合,每个子 op 各自选择 target |
-
+| 这个 target 没有为该 op 注册 builder,且该 op 自己构造 kernel | 抛出 `OpNotServedError`,指出这个 target 没有为该 op 注册 builder |
+| 这个 target 没有为该 op 注册 builder,且该 op 是组合 op | op 运行它的组合,每个子 op 各自选择 target |
 
 第二种状态抛出异常,TileOPs 不退回仓内实现。TileOPs 按选定 target 的注册结果执行,该 target 缺少 builder 时就报错。外部 target 认领的设备常常是仓内 kernel 无法启动的硬件;在这类设备上退回仓内实现,只会把「该 target 没有实现这个 op」这个明确的错误换成一次难以理解的启动失败。
 
@@ -328,13 +329,13 @@ set_default_target(None)             # 清除进程默认值,恢复设备探测
 
 ### <a id="s7-3"></a>7.3 target 确定之前的硬件查询
 
-op 层在 target 确定之前不查询与特定硬件绑定的信息,例如 CUDA 的 SM 版本。如果查询,在没有对应驱动的机器上,调用会在到达 `build_kernel` 之前失败,而失败原因与后端无关。本仓库的全部测试在没有 GPU 的机器上运行,没有跳过的用例,以此检查这一条。
+op 层在 target 确定之前不查询与特定硬件绑定的信息,例如 CUDA 的 SM 版本。如果 op 层查询这类信息,在没有对应驱动的机器上,调用会在到达 `build_kernel` 之前失败,而失败的原因与后端无关。本仓库的全部测试在没有 GPU 的机器上运行,没有跳过的用例,以此检查这一条。
 
-违反这一条的失败,调用栈停在 TileOPs 内部,不在后端的 `build_kernel` 中。这类失败需要在 TileOPs 中修复,报告时附上调用栈。
+如果 op 层违反这条规则,失败时调用栈停在 TileOPs 内部,不在后端的 `build_kernel` 中。这类失败需要在 TileOPs 中修复,报告问题的人应在报告中附上调用栈。
 
 ## <a id="s8"></a>8. 错误信息
 
-后端抛出的异常写明两件事:
+后端抛出的异常信息应写明两件事:
 
 1. 异常信息说明哪一项要求没有满足:dtype、形状、arch、没有可用的实现,或编译失败。
 2. 异常信息给出实际收到的值。
@@ -343,7 +344,7 @@ op 层在 target 确定之前不查询与特定硬件绑定的信息,例如 CUDA
 
 TileOPs 自身的错误信息如下,均在 TileOPs main 上实测得到。
 
-**target 没有为该 op 注册 builder:**
+target 没有为某个 op 注册 builder 时,TileOPs 报告:
 
 ```
 OpNotServedError: target 'torch_cpu' registers no kernel builder for SoftmaxFwdOp;
@@ -351,17 +352,17 @@ targets that do: []. There is no fall back to the in-tree implementation: those 
 do not run on this target's devices.
 ```
 
-`OpNotServedError` 是 `OpNotAvailableError` 的子类。为该 op 编写并注册 builder 即可解决。
+`OpNotServedError` 是 `OpNotAvailableError` 的子类。后端为该 op 编写并注册 builder 之后,这个错误就不再出现。
 
-**指定的 target 没有注册:**
+调用方指定的 target 没有被任何后端注册时,TileOPs 报告:
 
 ```
 UnknownTargetError: no backend registered target 'nope'; known targets: ['torch_cpu']
 ```
 
-原因是包没有安装成功,或 target 名拼写错误。`tileops.backend.registered_targets()` 列出实际注册的 target。
+这个错误的原因是后端包没有安装成功,或者 target 名拼写错误。`tileops.backend.registered_targets()` 列出实际注册的 target。
 
-**用 `target=BUILTIN` 强制使用仓内实现:**
+调用方用 `target=BUILTIN` 强制使用仓内实现时,TileOPs 报告:
 
 ```
 OpNotAvailableError: RMSNormFwdOp's in-tree kernels do not run on cpu; known targets for this op: ['torch_cpu']
@@ -369,9 +370,9 @@ OpNotAvailableError: RMSNormFwdOp's in-tree kernels do not run on cpu; known tar
 
 `BUILTIN` 显式绕过后端,而仓内实现无法在 CPU 张量上运行。[7.2 节](#s7-2)规定不退回仓内实现,就是为了避免这种失败。
 
-**后端导入失败,或注册时抛出异常:** TileOPs 跳过这个后端,发出 `RuntimeWarning`,并把原因记入 `load_failures()`。单个损坏的后端不会使 TileOPs 无法导入。注册中途抛出异常时,这个后端已注册的内容全部撤销,注册表中不会留下只注册了一部分的 target。
+后端导入失败,或者注册时抛出异常时,TileOPs 跳过这个后端,发出 `RuntimeWarning`,并把原因记入 `load_failures()`。单个损坏的后端不会使 TileOPs 无法导入。注册中途抛出异常时,这个后端已注册的内容全部撤销,注册表中不会留下只注册了一部分的 target。
 
-`BUILDERS` 的键拼写错误属于这种情况:对 manifest 中不存在的键,`register_kernel_builder` 抛出 `BackendError`。
+`BUILDERS` 的键拼写错误属于这种情况:对 manifest 中不存在的键,`register_kernel_builder` 抛出 `BackendError`。`load_failures()` 列出这些失败的原因:
 
 ```python
 from tileops.backend import load_failures
@@ -407,12 +408,12 @@ docker run --rm --gpus all -v "$PWD/..":/work -w /work \
 | 后端改变 op 输入或输出的形状约定,或替调用方还原输出 | 输入与输出的形状由 manifest 规定,输出的还原由 op 层完成(见[第 5 节](#s5)),两者对所有 target 相同。kernel 在内部转换 layout;约定本身的修改在 op 层对所有 target 一起进行 |
 | 一次调用跨多个设备 | 除 manifest 声明为 `device: cpu` 的张量外,所有输入都在同一个设备上 |
 | 调用方提供 workspace 或显式的流 | 后端只需要当前流,而 torch 的当前流是隐式的 |
-| 与 autograd 联动 | 这条调用链服务推理,前向与反向各是独立的 op |
-| 改用另一个 target | 选定的 target 没有实现时报错,TileOPs 不改用其他 target 执行 |
+| 与 autograd 联动 | 这条调用链服务于推理,前向与反向各是独立的 op |
+| 改用另一个 target | 选定的 target 没有实现某个 op 时,TileOPs 报错,不改用其他 target 执行 |
 
 ## <a id="s11"></a>11. 作为模板使用
 
-以本仓库为模板编写新后端,步骤如下:
+后端作者以本仓库为模板编写新后端时,按以下步骤进行:
 
 1. 新后端的代码以本仓库的副本为基础。包名 `tileops_cpu` 改为 `tileops_<硬件名>`,`target.py` 中的 target 名改为新后端的名字。
 2. `target.py` 中的 `detect` 改为认领目标硬件的设备类型。
@@ -422,4 +423,4 @@ docker run --rm --gpus all -v "$PWD/..":/work -w /work \
     1. 测试中的包名、target 名、op 与 kernel 的类名改为新后端对应的名字。
     2. 测试创建张量的设备与断言中的设备类型改为目标硬件对应的值。
     3. 特定于某个 op 或 kernel 的断言按新的实现调整。
-6. 其余的 op 按第 3、4 步逐个加入。需要覆盖哪些 op,见 [7.2 节](#s7-2)。
+6. 其余的 op 按第 3、4 步逐个加入。后端需要覆盖哪些 op,由 [7.2 节](#s7-2)规定。
