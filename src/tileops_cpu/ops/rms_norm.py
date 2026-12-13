@@ -96,14 +96,17 @@ class CpuRMSNorm:
                 f"eps={self.eps}, dtype={self.dtype})")
 
 
-def build_rms_norm(x: TensorSpec, weight: "TensorSpec | None", *, normalized_shape, eps):
+def build_rms_norm(
+    x: TensorSpec, weight: "TensorSpec | None", *, normalized_shape, eps, group_size, zero_centered
+):
     """Build the kernel that serves one RMS norm call shape.
 
     The signature is the op's manifest signature and nothing else: ``signature.inputs`` in
     declaration order as positional :class:`~tileops.backend.TensorSpec`, then
     ``signature.params`` by keyword. The manifest declares ``weight`` optional, so a call
     that omits it arrives here as ``None``. ``eps`` defaults to null in the manifest and
-    arrives as the op instance holds it: ``None`` unless the caller gave a number.
+    arrives as the op instance holds it: ``None`` unless the caller gave a number. Every
+    manifest param arrives, including the two this kernel does not implement.
 
     A ``TensorSpec`` carries device, dtype and shape — no data, and no reference to the
     tensor. So a builder cannot key on values it would then be memoized against, and cannot
@@ -114,10 +117,21 @@ def build_rms_norm(x: TensorSpec, weight: "TensorSpec | None", *, normalized_sha
         weight: The affine scale, or ``None``.
         normalized_shape: Trailing axes the reduction runs over.
         eps: Denominator epsilon, or ``None`` for the ``ref_api`` default.
+        group_size: Elements each root mean square covers, or ``None`` for the whole
+            ``normalized_shape``. Only ``None`` is implemented.
+        zero_centered: Whether to scale by ``1 + weight``. Only ``False`` is implemented.
 
     Returns:
         Something callable with the two tensors described above.
+
+    Raises:
+        ValueError: ``group_size`` or ``zero_centered`` is set.
     """
+    if group_size is not None or zero_centered:
+        raise ValueError(
+            f"torch_cpu rms_norm implements neither group_size nor zero_centered, "
+            f"got group_size={group_size}, zero_centered={zero_centered}"
+        )
     # ``eps=None`` means what it means in torch.nn.functional.rms_norm: the machine epsilon
     # of the float32 accumulation.
     if eps is None:
