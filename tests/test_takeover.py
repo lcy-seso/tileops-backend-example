@@ -8,8 +8,8 @@ import pytest
 import torch
 
 from tileops.backend import BUILTIN, OpNotAvailableError
-from tileops.ops.gemm.gemm import GemmFwdOp
-from tileops.ops.norm.rms_norm import RMSNormFwdOp
+from tileops.gemm import GEMMFwdOp
+from tileops.norm import RMSNormFwdOp
 
 from tileops_cpu.ops.gemm import CpuGemm
 from tileops_cpu.ops.rms_norm import CpuRMSNorm
@@ -40,7 +40,7 @@ def test_the_target_is_what_served_it():
     op(torch.randn(4, N, dtype=torch.float16), torch.randn(N, dtype=torch.float16))
 
     assert op.serving_target == TARGET
-    assert isinstance(next(iter(op.built_entries("rms_norm").values())), CpuRMSNorm)
+    assert isinstance(next(iter(op._entries_built("rms_norm").values())), CpuRMSNorm)
 
 
 def test_eps_arrives_as_the_op_holds_it(monkeypatch):
@@ -72,8 +72,9 @@ def test_an_omitted_weight_arrives_as_none():
     out = op(x)
 
     torch.testing.assert_close(out, _ref(x, None), rtol=1e-3, atol=1e-3)
-    (key,) = op.built_entries("rms_norm")
-    assert key[1:] == ((torch.float16, (4, N)), None), "the absent input keys as None"
+    (key,) = op._entries_built("rms_norm")
+    assert (key[1].dtype, key[1].shape) == (torch.float16, (4, N))
+    assert key[2] is None, "the absent input keys as None"
 
 
 def test_a_non_contiguous_input_reaches_the_kernel_contiguous():
@@ -114,11 +115,11 @@ def test_a_second_op_is_served_by_its_own_builder():
     a = torch.randn(64, 32, dtype=torch.float16)
     b = torch.randn(48, 32, dtype=torch.float16)   # NT by default: b is [N, K]
 
-    op = GemmFwdOp()
+    op = GEMMFwdOp()
     out = op(a, b)
 
     assert op.serving_target == TARGET
-    assert isinstance(next(iter(op.built_entries("gemm").values())), CpuGemm)
+    assert isinstance(next(iter(op._entries_built("gemm").values())), CpuGemm)
     torch.testing.assert_close(out, (a.float() @ b.float().t()).half(), rtol=1e-2, atol=1e-2)
 
 

@@ -8,7 +8,7 @@ the target picks a kernel.
 
 Importing this must not compile anything — TileOPs runs it while the first Op is being
 constructed. Compilation belongs inside a ``build_kernel``, which is called later, once per
-device and input signature.
+memo key: the device, the inputs' descriptions, the manifest params and the builder.
 """
 
 from tileops.backend import register_detector, register_kernel_builder

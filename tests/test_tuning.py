@@ -10,8 +10,8 @@ import warnings
 import pytest
 import torch
 
-from tileops.ops.gemm.gemm import GemmFwdOp
-from tileops.ops.norm.rms_norm import RMSNormFwdOp
+from tileops.gemm import GEMMFwdOp
+from tileops.norm import RMSNormFwdOp
 
 from tileops_cpu.ops.rms_norm import CpuRMSNorm
 
@@ -48,7 +48,7 @@ def test_each_request_reaches_the_kernels_built_so_far(record):
     tunes, _ = record
     op = RMSNormFwdOp(normalized_shape=(N,))
     _run(op, 4)
-    (kernel,) = op.built_entries("rms_norm").values()
+    (kernel,) = op._entries_built("rms_norm").values()
 
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message=UNTUNABLE)
@@ -69,7 +69,7 @@ def test_a_kernel_built_after_the_request_is_tuned_before_its_first_call(record)
         _run(op, 4)
         _run(op, 8)
 
-    kernels = list(op.built_entries("rms_norm").values())
+    kernels = list(op._entries_built("rms_norm").values())
     assert len(kernels) == 2
     assert all(tunes[id(k)] == 1 and tuned_at_first_call[id(k)] for k in kernels)
 
@@ -84,7 +84,7 @@ def test_kernel_config_reports_the_kernels_config():
 
 
 def test_every_op_this_backend_serves_reports_its_config():
-    op = GemmFwdOp()
+    op = GEMMFwdOp()
     op(torch.randn(16, 8, dtype=torch.float16), torch.randn(12, 8, dtype=torch.float16))
 
     assert op.kernel_config() == {"trans_a": False, "trans_b": True}

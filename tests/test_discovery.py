@@ -15,7 +15,7 @@ TARGET = "torch_cpu"
 
 def _construct_an_op():
     """Discovery is triggered by op construction, not by importing tileops."""
-    from tileops.ops.norm.rms_norm import RMSNormFwdOp
+    from tileops.norm import RMSNormFwdOp
 
     return RMSNormFwdOp(normalized_shape=(64,))
 
